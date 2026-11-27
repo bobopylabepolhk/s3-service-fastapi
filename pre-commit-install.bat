@@ -1,0 +1,2 @@
+python -m pip install pre-commit
+pre-commit install

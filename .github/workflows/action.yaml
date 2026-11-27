@@ -1,0 +1,61 @@
+name: upload image to Amazon ECR
+
+on:
+  push:
+    branches: [ 'master', 'dev' ]
+
+jobs:
+  push_to_registry:
+    name: Push Docker image to Docker Hub
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Check out the repo
+        uses: actions/checkout@v4
+
+      - run: git branch --show-current
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-region: ${{ secrets.AWS_REGION }}
+          aws-access-key-id: ${{ secrets.AWS_SYSADMIN_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SYSADMIN_SECRET_ACCESS_KEY }}
+
+      - name: Login to Amazon ECR
+        id: login-ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Build, tag, and push image to Amazon ECR
+        id: build-image
+        uses: docker/build-push-action@v5
+        with:
+          context: .
+          file: Dockerfile
+          push: true
+          tags: ${{ steps.login-ecr.outputs.registry }}/${{ vars.ECR_REPOSITORY }}:${{ github.ref  == 'refs/heads/master' && 'latest' || format('{0}-{1}', github.ref_name, 'latest') }}
+
+      - name: upd_stg
+        id: upd_stg
+        if: "contains(${{steps.login.build-image.IMAGE_TAG }}, 'dev-latest')"
+        env:
+          SERVICE_NAME_CONTAINER: "file-service"
+          IMAGE_TAG: ${{ steps.build-image.outputs.IMAGE_TAG }}
+          IMAGE: ${{ steps.build-image.outputs.image }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+        uses: appleboy/ssh-action@v0.1.10
+        with:
+          host: ${{ secrets.STAGING_HOST }}
+          username: ${{ secrets.STAGING_USER }}
+          key: ${{ secrets.STAGING_SSH_KEY }}
+          command_timeout: 30m
+          envs: SERVICE_NAME_CONTAINER, IMAGE_TAG, IMAGE, AWS_SECRET_ACCESS_KEY, AWS_ACCESS_KEY_ID
+          script: |
+            uname -a 
+            docker login -u AWS -p $(aws ecr get-login-password --region eu-west-2) ${{ steps.login-ecr.outputs.registry }}
+
+            docker-compose stop $SERVICE_NAME_CONTAINER 
+            docker-compose rm -f $SERVICE_NAME_CONTAINER 
+            docker rmi $IMAGE
+            docker-compose pull $SERVICE_NAME_CONTAINER
+            docker-compose up -d $SERVICE_NAME_CONTAINER
